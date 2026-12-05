@@ -1,0 +1,79 @@
+GPU: NVIDIA GeForce RTX 5090 D  sm_120  SMs=170  mem=34.2 GB
+=== correctness check (small config, CPU reference) ===
+--------------------------------------------------------------------------
+N=1048576 bits (1.0 M tx)  d=256 items  b=128 candidates  |  A=0.02 GB  B=0.03 GB
+  [OK] CPU reference == BMMA == BMMA-smem == bitmap kernel
+  BMMA naive :    13.236 ms        2.6 Tbit-op/s
+  BMMA smem  :     7.805 ms        4.4 Tbit-op/s
+  bitmap     :     1.530 ms       22.5 Tbit-op/s
+  speedup: naive 0.12x | smem 0.20x (vs bitmap)
+
+=== throughput sweep ===
+
+N(Mtx)   d      b      | naive(Tb)  smem(Tb)  bmap(Tb) |  speedup
+--------------------------------------------------------------------------
+N=1048576 bits (1.0 M tx)  d=256 items  b=128 candidates  |  A=0.02 GB  B=0.03 GB
+  [OK] BMMA == BMMA-smem == bitmap kernel (cross-check)
+  BMMA naive :    13.238 ms        2.6 Tbit-op/s
+  BMMA smem  :     7.805 ms        4.4 Tbit-op/s
+  bitmap     :     1.529 ms       22.5 Tbit-op/s
+  speedup: naive 0.12x | smem 0.20x (vs bitmap)
+1.0      256    128    |       2.6       4.4      22.5 |    0.20x
+--------------------------------------------------------------------------
+N=1048576 bits (1.0 M tx)  d=256 items  b=1024 candidates  |  A=0.13 GB  B=0.03 GB
+  [OK] BMMA == BMMA-smem == bitmap kernel (cross-check)
+  BMMA naive :    20.026 ms       13.7 Tbit-op/s
+  BMMA smem  :     8.068 ms       34.1 Tbit-op/s
+  bitmap     :    10.971 ms       25.1 Tbit-op/s
+  speedup: naive 0.55x | smem 1.36x (vs bitmap)
+1.0      256    1024   |      13.7      34.1      25.1 |    1.36x
+--------------------------------------------------------------------------
+N=4194304 bits (4.2 M tx)  d=256 items  b=1024 candidates  |  A=0.54 GB  B=0.13 GB
+  [OK] BMMA == BMMA-smem == bitmap kernel (cross-check)
+  BMMA naive :    81.026 ms       13.6 Tbit-op/s
+  BMMA smem  :    32.267 ms       34.1 Tbit-op/s
+  bitmap     :    44.691 ms       24.6 Tbit-op/s
+  speedup: naive 0.55x | smem 1.39x (vs bitmap)
+4.2      256    1024   |      13.6      34.1      24.6 |    1.39x
+--------------------------------------------------------------------------
+N=4194304 bits (4.2 M tx)  d=1024 items  b=1024 candidates  |  A=0.54 GB  B=0.54 GB
+  [OK] BMMA == BMMA-smem == bitmap kernel (cross-check)
+  BMMA naive :    83.035 ms       53.0 Tbit-op/s
+  BMMA smem  :    65.155 ms       67.5 Tbit-op/s
+  bitmap     :   179.411 ms       24.5 Tbit-op/s
+  speedup: naive 2.16x | smem 2.75x (vs bitmap)
+4.2      1024   1024   |      53.0      67.5      24.5 |    2.75x
+--------------------------------------------------------------------------
+N=16777216 bits (16.8 M tx)  d=1024 items  b=1024 candidates  |  A=2.15 GB  B=2.15 GB
+  [OK] BMMA == BMMA-smem == bitmap kernel (cross-check)
+  BMMA naive :   332.426 ms       52.9 Tbit-op/s
+  BMMA smem  :   261.237 ms       67.3 Tbit-op/s
+  bitmap     :  1526.059 ms       11.5 Tbit-op/s
+  speedup: naive 4.59x | smem 5.84x (vs bitmap)
+16.8     1024   1024   |      52.9      67.3      11.5 |    5.84x
+--------------------------------------------------------------------------
+N=16777216 bits (16.8 M tx)  d=4096 items  b=128 candidates  |  A=0.27 GB  B=8.59 GB
+  [OK] BMMA == BMMA-smem == bitmap kernel (cross-check)
+  BMMA naive :   322.308 ms       27.3 Tbit-op/s
+  BMMA smem  :   129.818 ms       67.8 Tbit-op/s
+  bitmap     :   799.828 ms       11.0 Tbit-op/s
+  speedup: naive 2.48x | smem 6.16x (vs bitmap)
+16.8     4096   128    |      27.3      67.8      11.0 |    6.16x
+--------------------------------------------------------------------------
+N=67108864 bits (67.1 M tx)  d=256 items  b=128 candidates  |  A=1.07 GB  B=2.15 GB
+  [OK] BMMA == BMMA-smem == bitmap kernel (cross-check)
+  BMMA naive :  1303.642 ms        1.7 Tbit-op/s
+  BMMA smem  :   521.285 ms        4.2 Tbit-op/s
+  bitmap     :   227.276 ms        9.7 Tbit-op/s
+  speedup: naive 0.17x | smem 0.44x (vs bitmap)
+67.1     256    128    |       1.7       4.2       9.7 |    0.44x
+--------------------------------------------------------------------------
+N=1048576 bits (1.0 M tx)  d=16384 items  b=1024 candidates  |  A=0.13 GB  B=2.15 GB
+  [OK] BMMA == BMMA-smem == bitmap kernel (cross-check)
+  BMMA naive :   140.916 ms      124.8 Tbit-op/s
+  BMMA smem  :   204.040 ms       86.2 Tbit-op/s
+  bitmap     :   706.930 ms       24.9 Tbit-op/s
+  speedup: naive 5.02x | smem 3.46x (vs bitmap)
+1.0      16384  1024   |     124.8      86.2      24.9 |    5.02x
+
+geomean speedup (best BMMA / bitmap loop): 1.73x over 8 configs

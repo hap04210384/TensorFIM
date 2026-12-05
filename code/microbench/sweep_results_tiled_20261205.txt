@@ -1,0 +1,81 @@
+GPU: NVIDIA GeForce RTX 3060 Ti  sm_86  SMs=38  mem=8.6 GB
+=== correctness check (small config, CPU reference) ===
+--------------------------------------------------------------------------
+N=1048576 bits (1.0 M tx)  d=256 items  b=128 candidates  |  A=0.02 GB  B=0.03 GB
+  [OK] CPU reference == BMMA == BMMA-smem == bitmap kernel
+  BMMA naive :     3.124 ms       11.0 Tbit-op/s
+  BMMA smem  :     4.556 ms        7.5 Tbit-op/s
+  bitmap     :     9.180 ms        3.7 Tbit-op/s
+  bitmap-tl  :     5.285 ms        6.5 Tbit-op/s
+  speedup: naive 2.94x | smem 2.01x (vs bitmap) | smem 1.16x (vs bitmap-tiled)
+
+=== throughput sweep ===
+
+N(Mtx)   d      b      | naive(Tb)  smem(Tb)  bmap(Tb) bmapT(Tb) | spd(old) spd(tile)
+--------------------------------------------------------------------------
+N=1048576 bits (1.0 M tx)  d=256 items  b=128 candidates  |  A=0.02 GB  B=0.03 GB
+  [OK] BMMA == BMMA-smem == bitmap kernel (cross-check)
+  BMMA naive :     2.717 ms       12.6 Tbit-op/s
+  BMMA smem  :     3.990 ms        8.6 Tbit-op/s
+  bitmap     :     9.174 ms        3.7 Tbit-op/s
+  bitmap-tl  :     5.268 ms        6.5 Tbit-op/s
+  speedup: naive 3.38x | smem 2.30x (vs bitmap) | smem 1.32x (vs bitmap-tiled)
+1.0      256    128    |      12.6       8.6       3.7       6.5 |    3.38x    1.94x
+--------------------------------------------------------------------------
+N=1048576 bits (1.0 M tx)  d=256 items  b=1024 candidates  |  A=0.13 GB  B=0.03 GB
+  [OK] BMMA == BMMA-smem == bitmap kernel (cross-check)
+  BMMA naive :     5.054 ms       54.4 Tbit-op/s
+  BMMA smem  :     6.474 ms       42.5 Tbit-op/s
+  bitmap     :   164.647 ms        1.7 Tbit-op/s
+  bitmap-tl  :     9.703 ms       28.3 Tbit-op/s
+  speedup: naive 32.57x | smem 25.43x (vs bitmap) | smem 1.50x (vs bitmap-tiled)
+1.0      256    1024   |      54.4      42.5       1.7      28.3 |   32.57x    1.92x
+--------------------------------------------------------------------------
+N=4194304 bits (4.2 M tx)  d=256 items  b=1024 candidates  |  A=0.54 GB  B=0.13 GB
+  [OK] BMMA == BMMA-smem == bitmap kernel (cross-check)
+  BMMA naive :    23.332 ms       47.1 Tbit-op/s
+  BMMA smem  :    26.338 ms       41.7 Tbit-op/s
+  bitmap     :  1031.404 ms        1.1 Tbit-op/s
+  bitmap-tl  :    38.982 ms       28.2 Tbit-op/s
+  speedup: naive 44.21x | smem 39.16x (vs bitmap) | smem 1.48x (vs bitmap-tiled)
+4.2      256    1024   |      47.1      41.7       1.1      28.2 |   44.21x    1.67x
+--------------------------------------------------------------------------
+N=4194304 bits (4.2 M tx)  d=1024 items  b=1024 candidates  |  A=0.54 GB  B=0.54 GB
+  [OK] BMMA == BMMA-smem == bitmap kernel (cross-check)
+  BMMA naive :   758.960 ms        5.8 Tbit-op/s
+  BMMA smem  :    81.711 ms       53.8 Tbit-op/s
+  bitmap     :  4580.902 ms        1.0 Tbit-op/s
+  bitmap-tl  :   133.343 ms       33.0 Tbit-op/s
+  speedup: naive 6.04x | smem 56.06x (vs bitmap) | smem 1.63x (vs bitmap-tiled)
+4.2      1024   1024   |       5.8      53.8       1.0      33.0 |   56.06x    1.63x
+--------------------------------------------------------------------------
+N=16777216 bits (16.8 M tx)  d=1024 items  b=1024 candidates  |  A=2.15 GB  B=2.15 GB
+  [OK] BMMA == BMMA-smem == bitmap kernel (cross-check)
+  BMMA naive :  3174.694 ms        5.5 Tbit-op/s
+  BMMA smem  :   322.763 ms       54.5 Tbit-op/s
+  bitmap     : 20576.473 ms        0.9 Tbit-op/s
+  bitmap-tl  :   530.644 ms       33.2 Tbit-op/s
+  speedup: naive 6.48x | smem 63.75x (vs bitmap) | smem 1.64x (vs bitmap-tiled)
+16.8     1024   1024   |       5.5      54.5       0.9      33.2 |   63.75x    1.64x
+16.8     4096   128    | skipped (8.9 GB > budget)
+--------------------------------------------------------------------------
+N=67108864 bits (67.1 M tx)  d=256 items  b=128 candidates  |  A=1.07 GB  B=2.15 GB
+  [OK] BMMA == BMMA-smem == bitmap kernel (cross-check)
+  BMMA naive :   168.751 ms       13.0 Tbit-op/s
+  BMMA smem  :   269.741 ms        8.2 Tbit-op/s
+  bitmap     :  1660.392 ms        1.3 Tbit-op/s
+  bitmap-tl  :   345.879 ms        6.4 Tbit-op/s
+  speedup: naive 9.84x | smem 6.16x (vs bitmap) | smem 1.28x (vs bitmap-tiled)
+67.1     256    128    |      13.0       8.2       1.3       6.4 |    9.84x    2.05x
+--------------------------------------------------------------------------
+N=1048576 bits (1.0 M tx)  d=16384 items  b=1024 candidates  |  A=0.13 GB  B=2.15 GB
+  [OK] BMMA == BMMA-smem == bitmap kernel (cross-check)
+  BMMA naive :  2854.492 ms        6.2 Tbit-op/s
+  BMMA smem  :   302.606 ms       58.1 Tbit-op/s
+  bitmap     : 13873.681 ms        1.3 Tbit-op/s
+  bitmap-tl  :   503.477 ms       34.9 Tbit-op/s
+  speedup: naive 4.86x | smem 45.85x (vs bitmap) | smem 1.66x (vs bitmap-tiled)
+1.0      16384  1024   |       6.2      58.1       1.3      34.9 |   45.85x    1.66x
+
+geomean speedup (best BMMA / bitmap loop):       25.91x over 7 configs
+geomean speedup (best BMMA / TILED bitmap kernel): 1.78x over 7 configs

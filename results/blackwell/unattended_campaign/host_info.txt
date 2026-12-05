@@ -1,0 +1,24 @@
+
+
+Caption        : Microsoft Windows 11 专业版
+BuildNumber    : 26100
+OSArchitecture : 64 位
+
+
+
+
+
+Manufacturer        : Gigabyte Technology Co., Ltd.
+Model               : B850 EAGLE ICE
+TotalPhysicalMemory : 134908489728
+
+
+
+
+
+Name                      : AMD Ryzen 9 9950X3D 16-Core Processor          
+NumberOfCores             : 16
+NumberOfLogicalProcessors : 32
+
+
+
