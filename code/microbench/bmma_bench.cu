@@ -175,6 +175,72 @@ __global__ void bitmap_kernel(const unsigned long long* __restrict__ A,
 
 
 // ---------------------------------------------------------------------------
+// Kernel 3: TILED CUDA-core baseline (reviewer-requested fair counterpart).
+// Same 64x64 output tiling and shared-memory staging as the BMMA tiled kernel,
+// but the arithmetic is plain 64-bit AND + __popcll on CUDA cores.
+// 256 threads per block, each thread owns a 4x4 register micro-tile.
+// k is processed in chunks of 32 u64 words (2048 bits) staged in shared memory.
+// ---------------------------------------------------------------------------
+#define TILE 64
+#define KCHUNK 32   // u64 words per k-chunk (2048 bits)
+
+__global__ void bitmap_tiled_kernel(const unsigned long long* __restrict__ A,
+                                    const unsigned long long* __restrict__ B,
+                                    int* __restrict__ C,
+                                    int b, int d, int W64)
+{
+    __shared__ unsigned long long Asub[TILE][KCHUNK + 1];
+    __shared__ unsigned long long Bsub[TILE][KCHUNK + 1];
+
+    const int bi = blockIdx.x * TILE;   // output row0
+    const int bj = blockIdx.y * TILE;   // output col0
+    const int tid = threadIdx.x;        // 0..255
+    const int tr = (tid / 16) * 4;      // micro-tile row0 within tile (0..60)
+    const int tc = (tid % 16) * 4;      // micro-tile col0 within tile (0..60)
+
+    unsigned acc[4][4] = {};
+
+    for (int k0 = 0; k0 < W64; k0 += KCHUNK) {
+        // cooperative load: 64 rows x 32 words = 2048 u64 per operand,
+        // 256 threads -> 8 u64 each. Flat index: row-major [row][word].
+        for (int f = tid; f < TILE * KCHUNK; f += 256) {
+            const int r = f / KCHUNK, w = f % KCHUNK;
+            const int gr = bi + r, gw = k0 + w;
+            Asub[r][w] = (gr < b && gw < W64) ? A[(size_t)gr * W64 + gw] : 0ULL;
+            const int gc = bj + r;
+            Bsub[r][w] = (gc < d && gw < W64) ? B[(size_t)gc * W64 + gw] : 0ULL;
+        }
+        __syncthreads();
+
+        #pragma unroll
+        for (int w = 0; w < KCHUNK; w++) {
+            unsigned long long av[4], bv[4];
+            #pragma unroll
+            for (int m = 0; m < 4; m++) av[m] = Asub[tr + m][w];
+            #pragma unroll
+            for (int n = 0; n < 4; n++) bv[n] = Bsub[tc + n][w];
+            #pragma unroll
+            for (int m = 0; m < 4; m++)
+                #pragma unroll
+                for (int n = 0; n < 4; n++)
+                    acc[m][n] += (unsigned)__popcll(av[m] & bv[n]);
+        }
+        __syncthreads();
+    }
+
+    #pragma unroll
+    for (int m = 0; m < 4; m++) {
+        const int gi = bi + tr + m;
+        if (gi >= b) continue;
+        #pragma unroll
+        for (int n = 0; n < 4; n++) {
+            const int gj = bj + tc + n;
+            if (gj < d) C[(size_t)gi * d + gj] = (int)acc[m][n];
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // CPU reference (exact, slow; used only on the small validation config)
 // ---------------------------------------------------------------------------
 static void cpu_ref(const unsigned* A, const unsigned* B, int* C,
@@ -288,13 +354,13 @@ static int sustain_mode(size_t Nraw, int d, int b, double seconds)
     return 0;
 }
 struct BenchResult {
-    double bmmaMs, smemMs, bitmapMs;
+    double bmmaMs, smemMs, bitmapMs, bitmapTiledMs;
     bool   ok;
 };
 
 static BenchResult run_config(size_t Nraw, int d, int b, bool check)
 {
-    BenchResult res = {0, 0, 0, true};
+    BenchResult res = {0, 0, 0, 0, true};
     size_t N   = padBits(Nraw);
     int    W32 = (int)(N / 32);
     int    W64 = (int)(N / 64);
@@ -347,6 +413,18 @@ static BenchResult run_config(size_t Nraw, int d, int b, bool check)
             res.ok = false;
         }
     }
+    dim3 gridTiled((b + TILE - 1) / TILE, (d + TILE - 1) / TILE);
+    bitmap_tiled_kernel<<<gridTiled, 256>>>((const unsigned long long*)dA,
+                                            (const unsigned long long*)dB, dC, b, d, W64);
+    CK(cudaGetLastError()); CK(cudaDeviceSynchronize());
+    {
+        std::vector<int> hC_tiled((size_t)b * d, -1);
+        CK(cudaMemcpy(hC_tiled.data(), dC, bytesC, cudaMemcpyDeviceToHost));
+        if (hC_tiled != hC_bitmap) {
+            printf("  [FAIL] bitmap-tiled vs bitmap kernel mismatch!\n");
+            res.ok = false;
+        }
+    }
     if (check) {
         std::vector<int> hC_ref((size_t)b * d, -1);
         cpu_ref(hA.data(), hB.data(), hC_ref.data(), b, d, W32);
@@ -395,14 +473,28 @@ static BenchResult run_config(size_t Nraw, int d, int b, bool check)
         if (r >= warmup) best = std::min(best, ms);
     }
     res.bitmapMs = best;
+
+    dim3 gridTiledT((b + TILE - 1) / TILE, (d + TILE - 1) / TILE);
+    best = 1e30f;
+    for (int r = 0; r < warmup + rep; r++) {
+        CK(cudaEventRecord(t0));
+        bitmap_tiled_kernel<<<gridTiledT, 256>>>((const unsigned long long*)dA,
+                                                 (const unsigned long long*)dB, dC, b, d, W64);
+        CK(cudaEventRecord(t1)); CK(cudaEventSynchronize(t1));
+        float ms; CK(cudaEventElapsedTime(&ms, t0, t1));
+        if (r >= warmup) best = std::min(best, ms);
+    }
+    res.bitmapTiledMs = best;
     CK(cudaEventDestroy(t0)); CK(cudaEventDestroy(t1));
 
     double bitOps = (double)b * d * N;   // 1-bit AND + popcount accumulate
     printf("  BMMA naive : %9.3f ms   %8.1f Tbit-op/s\n", res.bmmaMs,  bitOps / (res.bmmaMs  * 1e-3) / 1e12);
     printf("  BMMA smem  : %9.3f ms   %8.1f Tbit-op/s\n", res.smemMs,  bitOps / (res.smemMs  * 1e-3) / 1e12);
     printf("  bitmap     : %9.3f ms   %8.1f Tbit-op/s\n", res.bitmapMs, bitOps / (res.bitmapMs * 1e-3) / 1e12);
-    printf("  speedup: naive %.2fx | smem %.2fx (vs bitmap)\n",
-           res.bitmapMs / res.bmmaMs, res.bitmapMs / res.smemMs);
+    printf("  bitmap-tl  : %9.3f ms   %8.1f Tbit-op/s\n", res.bitmapTiledMs, bitOps / (res.bitmapTiledMs * 1e-3) / 1e12);
+    printf("  speedup: naive %.2fx | smem %.2fx (vs bitmap) | smem %.2fx (vs bitmap-tiled)\n",
+           res.bitmapMs / res.bmmaMs, res.bitmapMs / res.smemMs,
+           res.bitmapTiledMs / res.smemMs);
     fflush(stdout);
 
     cudaFree(dA); cudaFree(dB); cudaFree(dC);
@@ -446,9 +538,9 @@ int main(int argc, char** argv)
         { 1u << 26,   256,  128 },   // 64M tx
         { 1u << 20, 16384, 1024 },   // wide-d (TCGA-like)
     };
-    double geo = 1.0; int cnt = 0;
-    printf("\n%-8s %-6s %-6s | %9s %9s %9s | %8s\n", "N(Mtx)", "d", "b",
-           "naive(Tb)", "smem(Tb)", "bmap(Tb)", "speedup");
+    double geo = 1.0, geoT = 1.0; int cnt = 0;
+    printf("\n%-8s %-6s %-6s | %9s %9s %9s %9s | %8s %8s\n", "N(Mtx)", "d", "b",
+           "naive(Tb)", "smem(Tb)", "bmap(Tb)", "bmapT(Tb)", "spd(old)", "spd(tile)");
     for (Cfg c : cfgs) {
         size_t N = padBits(c.N);
         double bytes = (double)(c.b + c.d) * (N / 32) * 4 + (double)c.b * c.d * 4;
@@ -459,12 +551,18 @@ int main(int argc, char** argv)
         double tn = bitOps / (r.bmmaMs * 1e-3) / 1e12;
         double ts = bitOps / (r.smemMs * 1e-3) / 1e12;
         double tl = bitOps / (r.bitmapMs * 1e-3) / 1e12;
+        double tt = bitOps / (r.bitmapTiledMs * 1e-3) / 1e12;
         double sp = r.bitmapMs / std::min(r.smemMs, r.bmmaMs);
-        printf("%-8.1f %-6d %-6d | %9.1f %9.1f %9.1f | %7.2fx\n",
-               c.N / 1e6, c.d, c.b, tn, ts, tl, sp);
-        geo *= sp; cnt++;
+        double spT = r.bitmapTiledMs / std::min(r.smemMs, r.bmmaMs);
+        printf("%-8.1f %-6d %-6d | %9.1f %9.1f %9.1f %9.1f | %7.2fx %7.2fx\n",
+               c.N / 1e6, c.d, c.b, tn, ts, tl, tt, sp, spT);
+        geo *= sp; geoT *= spT; cnt++;
     }
-    if (cnt) printf("\ngeomean speedup (best BMMA / bitmap loop): %.2fx over %d configs\n",
-                    pow(geo, 1.0 / cnt), cnt);
+    if (cnt) {
+        printf("\ngeomean speedup (best BMMA / bitmap loop):       %.2fx over %d configs\n",
+               pow(geo, 1.0 / cnt), cnt);
+        printf("geomean speedup (best BMMA / TILED bitmap kernel): %.2fx over %d configs\n",
+               pow(geoT, 1.0 / cnt), cnt);
+    }
     return 0;
 }

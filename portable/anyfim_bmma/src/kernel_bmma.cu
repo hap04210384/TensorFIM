@@ -1,4 +1,4 @@
-﻿#include "cuda_runtime.h"
+#include "cuda_runtime.h"
 #include "device_launch_parameters.h"
 #include <stdio.h>
 #include <atlstr.h>
@@ -36,7 +36,7 @@ CString transSetFile = _T("..\\TransactionSets\\pumsb_x256.txt"); double support
 //CString transSetFile = _T("..\\TransactionSets\\kosarak.txt"); double supportThreshold = 0.0024;
 
 double frequencyThreshold;//double is necessary!
-int RUN_MODE = 1;// ablation switch: 0=serial CPU only, 1=GPU only, 2=CPU+GPU heterogeneous (default)
+int RUN_MODE = 1;// ablation switch: 0 = serial CPU only, 1 = GPU only, 2 = CPU+GPU heterogeneous (default)
 //=================================================================================================================
 struct FI {
     std::vector<int> itemsSet;
@@ -82,7 +82,7 @@ double GPUtaskPercentage;
 __device__ cudaError_t cudaStatus;
 __device__ int* d_TransSetReducedRAM;
 //=================================================================================================================
-// CUDA cores per SM from the compute capability
+// CUDA cores per SM by compute capability
 static int getCoresPerSM(int major, int minor) {
     switch (major)
     {
@@ -93,7 +93,7 @@ static int getCoresPerSM(int major, int minor) {
     case 7: return 64;  // Volta
     case 8: return 128;  // Ampere
     case 9: return 128; // Ada Lovelace
-    case 10: return 192; // Blackwell (illustrative; confirm against NVIDIA's official data)
+    case 10: return 192; // Blackwell (example; verify against NVIDIA's official data)
     default: return -1; // unknown architecture
     }
 }
@@ -118,16 +118,16 @@ CString getVSversion() {
 //=================================================================================================================
 void getCPUInfo(CString& cpuName, int& physicalCores, int& logicalCores) {
     // 1. initialize parameters
-    cpuName = _T("Unknown CPU");  // wide-char compatible, Unicode build
+    cpuName = _T("Unknown CPU");  // wide-char compatible (Unicode build)
     physicalCores = 0;
     logicalCores = 0;
 
-    // 2. get the logical core count
+    // 2. query logical core count
     SYSTEM_INFO sysInfo{};
     GetSystemInfo(&sysInfo);
     logicalCores = static_cast<int>(sysInfo.dwNumberOfProcessors);
 
-    // 3. get the physical core count (with fallback)
+    // 3. query physical core count (simplified, tolerant)
     DWORD bufferSize = 0;
     GetLogicalProcessorInformation(NULL, &bufferSize);
     if (bufferSize > 0) {
@@ -143,20 +143,20 @@ void getCPUInfo(CString& cpuName, int& physicalCores, int& logicalCores) {
         }
         delete[] buffer;
     }
-    // fallback: physical = logical on failure
+    // fallback: on failure physical = logical
     physicalCores = (physicalCores == 0) ? logicalCores : physicalCores;
 
-    // 4. get the CPU name (as CString)
+    // 4. fetch CPU brand string (into CString)
     int cpuInfo[4] = { 0 };
-    char cpuBrand[0x40] = { 0 };  // temporary ASCII CPU brand string
+    char cpuBrand[0x40] = { 0 };  // temporary ASCII CPU brand buffer
     __cpuid(cpuInfo, 0x80000000);
     if (cpuInfo[0] >= 0x80000004) {
-        // read the CPU name in three chunks
+        // CPU brand read in three chunks
         __cpuid(cpuInfo, 0x80000002); memcpy(cpuBrand + 0, cpuInfo, 16);
         __cpuid(cpuInfo, 0x80000003); memcpy(cpuBrand + 16, cpuInfo, 16);
         __cpuid(cpuInfo, 0x80000004); memcpy(cpuBrand + 32, cpuInfo, 16);
 
-        // convert to CString (ASCII to Unicode handled implicitly)
+        // convert to CString (handles ASCII to Unicode)
         cpuName = CString(cpuBrand);
         // trim surrounding spaces
         cpuName.Trim();
@@ -207,7 +207,7 @@ static void displayWorkingEnvironment() {
 //=================================================================================================================
 static bool readTransSetFile(CString transSetFile) {
     FILE* fp = _tfopen(transSetFile, _T("rb"));
-    if (!fp) { std::cout << transSetFile << " open failed!" << std::endl; return false; }
+    if (!fp) { std::cout << transSetFile << " failed to open file!" << std::endl; return false; }
     _fseeki64(fp, 0, SEEK_END); long long sz = _ftelli64(fp); _fseeki64(fp, 0, SEEK_SET);
     std::vector<char> buf(sz);
     if (sz > 0 && fread(buf.data(), 1, sz, fp) != (size_t)sz) { fclose(fp); return false; }
@@ -279,7 +279,7 @@ static void getItemsFrequenc() {
     freqPerItem_inSort = freqPerItem;
     items_inFreqSort.resize(freqPerItem.size());
     std::iota(items_inFreqSort.begin(), items_inFreqSort.end(), 0);
-    // stable sort instead of bubble sort: O(d log d), preserving the original order of equal-frequency items (as bubble sort did)
+    // stable sort instead of bubble sort: O(d log d), keeps original order of ties (same as bubble)
     std::stable_sort(items_inFreqSort.begin(), items_inFreqSort.end(),
         [&](int a, int b) { return freqPerItem[a] > freqPerItem[b]; });
     for (size_t i = 0; i < items_inFreqSort.size(); i++)
@@ -330,17 +330,17 @@ static bool isOutside(int item, FI* one)
     else return true;
 }
 
-//===================== bitmap (binary vector) support counting: global state =====================
-// one bit vector per item: bit t set means the t-th (reduced) transaction contains the item.
-// the conditional database of candidate X is the AND of its member bit vectors; the frequency of item e in it is popcount(AND result & bv[e]).
-// exactly equivalent to per-transaction scanning, but O(N*L) comparisons become O(N/64) bit operations.
-static std::vector<unsigned long long> h_bitmap;   // flat (itemIDmax+1) x bitmapWords array
+//===================== bitmap (binary vector) support counting: globals =====================
+// one bit vector per item: bit t is 1 iff the t-th (reduced) transaction contains the item.
+// conditional database of candidate X = AND of its item vectors; frequency of item e = popcount(AND result & bv[e]).
+// exactly equivalent to per-transaction scanning, but turns O(N x L) comparisons into O(N/64) bit operations.
+static std::vector<unsigned long long> h_bitmap;   // flat array of (itemIDmax+1) x bitmapWords
 static std::vector<int> denseToOrig;   // ID compaction: dense id -> original item id (for output unmapping)
 static int bitmapWords = 0;
-static std::vector<int> freqItems;                 // IDs of the surviving items after reduction (freqPerItem >= frequencyThreshold)
+static std::vector<int> freqItems;                 // IDs of items surviving reduction (freqPerItem >= frequencyThreshold)
 static int freqItemsNum = 0;
-static unsigned long long* d_bitmap = nullptr;     // device bitmap (read-only, shared by all worker threads)
-static int* d_freqItems = nullptr;                 // device survivor-item ID list
+static unsigned long long* d_bitmap = nullptr;     // device bitmap (read-only, shared by all workers)
+static int* d_freqItems = nullptr;                 // device list of surviving item IDs
 
 // BMMA (Tensor Core b1) lookahead batch counting: globals (impl. below, before recursiveExpansion)
 static unsigned* d_bmmaB = nullptr;        // compact B: freqItems (padded) x W32 uint32 words
@@ -354,6 +354,7 @@ static const size_t BMMA_ABYTES_CAP = 96ull << 20;  // per-wave A budget: ~100MB
 static int envWaveCap() {
     const char* e = getenv("BMMA_WAVE_CAP");
     int v = (e && *e) ? atoi(e) : 0;
+    if (v == 1) return 1;   // E3/R2-2: true per-node BMMA (one node per wave), split-k still applies
     return v > 0 ? std::min(1024, std::max(64, v / 64 * 64)) : 0;
 }
 static bool envSplitkOff() {
@@ -366,15 +367,22 @@ static int envMaskWpb() {
     int v = (e && *e) ? atoi(e) : 0;
     return v >= 256 ? v : 4096;
 }
+// BMMA_FORCE_CUDA_COUNT=1: replace the BMMA evaluation with the tiled CUDA-core
+// kernel on the SAME materialized wave/mask matrices (E2 / R2-1 decomposition:
+// isolates the tensor-core contribution from the wave-batching contribution).
+static bool envForceCudaCount() {
+    const char* e = getenv("BMMA_FORCE_CUDA_COUNT");
+    return e && *e && atoi(e) != 0;
+}
 
-// detect the SM count at runtime: dispatch thresholds adapt per card, no code change across platforms (sm_80+)
+// runtime SM probe: scheduling thresholds adapt per card; no code change needed across sm_80+
 static int gpuSMCount() {
     static int n = 0;
     if (n == 0) {
         int dev = 0;
         cudaGetDevice(&dev);
         cudaDeviceGetAttribute(&n, cudaDevAttrMultiProcessorCount, dev);
-        if (n <= 0) n = 38;   // fall back to the development card's default (3060 Ti) on query failure
+        if (n <= 0) n = 38;   // fall back to the dev-card (RTX 3060 Ti) default on query failure
     }
     return n;
 }
@@ -383,6 +391,8 @@ static std::atomic<long> g_bmmaRows{ 0 };
 static std::atomic<long> g_bmmaSmemBatches{ 0 };
 static std::atomic<long> g_bmmaFallbackWaves{ 0 };
 static double g_tMask = 0, g_tBmma = 0, g_tCopy = 0, g_tScatter = 0;   // wave engine is single-threaded
+static std::atomic<long> g_bmmaPaddedRows{ 0 };   // E7: tile rows materialized but holding no node (padding waste)
+static std::atomic<long> g_nodesPerNode{ 0 };     // E7: nodes counted on the per-node path
 int BMMA_ENGINE = 1;   // RUN_MODE==1 && BMMA_ENGINE==1 -> wave engine (batched BMMA counting)
 
 static void buildBitmap() {
@@ -441,12 +451,14 @@ static void uploadBitmapToGPU() {
         memcpy(&hB[(size_t)c * bmmaW32], srcAll + (size_t)freqItems[c] * bmmaW32, (size_t)bmmaW32 * 4);
     if (cudaMalloc(&d_bmmaB, hB.size() * 4) != cudaSuccess) { std::cerr << "d_bmmaB alloc fail" << std::endl; return; }
     if (cudaMemcpy(d_bmmaB, hB.data(), hB.size() * 4, cudaMemcpyHostToDevice) != cudaSuccess) { std::cerr << "d_bmmaB copy fail" << std::endl; return; }
+    std::cout << "freqItemsNum: " << freqItemsNum << "  bmmaDpad: " << bmmaDpad << "  bmmaW32: " << bmmaW32
+              << "  B MB: " << (double)hB.size() * 4 / (1024 * 1024) << std::endl;
 }
 
 static void getResFrequency(FI newOne, std::vector<int>* resFrequency) {
     std::fill(resFrequency->begin(), resFrequency->end(), 0);
     const int W = bitmapWords;
-    static thread_local std::vector<unsigned long long> mask;  // per-thread reuse avoids repeated allocation
+    static thread_local std::vector<unsigned long long> mask;  // reused per thread to avoid repeated allocation
     mask.assign(W, ~0ULL);
     for (int x : newOne.itemsSet) {
         const unsigned long long* bv = h_bitmap.data() + (size_t)x * W;
@@ -463,8 +475,8 @@ static void getResFrequency(FI newOne, std::vector<int>* resFrequency) {
     resFrequency->at(itemIDmax + 1) = cnt;
 }
 
-// bitmap kernel: each block owns one surviving item e; threads stride over words computing
-// popcount(bv[e] & bv[X0] & bv[X1] & ...)，warp shuffle plus shared-memory two-level reduction.
+// bitmap kernel: one block per surviving item e; threads stride over words computing
+// popcount(bv[e] & bv[X0] & bv[X1] & ...), reduced in two levels: warp shuffle + shared memory.
 __global__ void getResFrequencyCudaKernel(int* d_resFrequencyCompact, int* d_itemsSet, int itemsNum,
     unsigned long long* d_bitmap, int bitmapWords, int* d_freqItems, int freqItemsNum)
 {
@@ -497,33 +509,33 @@ __global__ void getResFrequencyCudaKernel(int* d_resFrequencyCompact, int* d_ite
     }
 }
 
-// each worker thread keeps its own resident device buffers: lazily allocated once, reused for the whole run, reclaimed by the driver at exit.
-// this removes the heavy per-call cudaMalloc/cudaFree overhead (measured at roughly 1-2 ms per call,
-// while the kernel itself takes microseconds on chess).
+// per-worker persistent device buffers: lazily allocated once, reused for the whole run, reclaimed by the driver at exit.
+// this removes the huge per-call cudaMalloc/cudaFree overhead (measured ~1-2 ms per call,
+// while the kernel itself takes only microseconds on chess).
 static thread_local int* tl_d_resFrequency = nullptr;
 static thread_local int* tl_d_itemsSet = nullptr;
 static thread_local cudaStream_t tl_stream = nullptr;
 
 cudaError_t getResFrequencyCuda(FI newOne, std::vector<int>* resFrequency) {
-    // pre-flight checks against null pointers and invalid arguments
+    // pre-flight checks: reject null/invalid arguments
     if (resFrequency == nullptr || resFrequency->empty() || newOne.itemsSet.empty()) {
         std::cerr << "error: null or invalid input arguments" << std::endl;
         return cudaErrorInvalidValue;
     }
     if (itemIDmax <= 0 || bitmapWords <= 0 || freqItemsNum <= 0 || d_bitmap == nullptr || d_freqItems == nullptr) {
-        std::cerr << "error: bitmap not initialized or invalid global state" << std::endl;
+        std::cerr << "error: bitmap not initialized or invalid globals" << std::endl;
         return cudaErrorInvalidValue;
     }
 
-    // 1. initialize the output vector
+    // 1. initialize output vector
     std::fill(resFrequency->begin(), resFrequency->end(), 0);
 
-    // 2. lazily allocate this thread's resident buffers and non-blocking stream
-    //    bitmap-version results use a compact layout: only freqItemsNum counts are copied back, down from (itemIDmax+1) ints to one per survivor
+    // 2. lazily allocate this thread's persistent buffers and a non-blocking stream
+    //    bitmap results use a compact layout: only freqItemsNum counts are returned instead of (itemIDmax+1) ints
     if (tl_d_resFrequency == nullptr) {
         cudaStatus = cudaMalloc(&tl_d_resFrequency, freqItemsNum * sizeof(int));
         if (cudaStatus != cudaSuccess) {
-            std::cerr << "d_resFrequency allocation failed: " << cudaGetErrorString(cudaStatus) << std::endl;
+            std::cerr << "failed to allocate d_resFrequency: " << cudaGetErrorString(cudaStatus) << std::endl;
             tl_d_resFrequency = nullptr;
             return cudaStatus;
         }
@@ -531,7 +543,7 @@ cudaError_t getResFrequencyCuda(FI newOne, std::vector<int>* resFrequency) {
     if (tl_d_itemsSet == nullptr) {
         cudaStatus = cudaMalloc(&tl_d_itemsSet, (itemIDmax + 1) * sizeof(int));
         if (cudaStatus != cudaSuccess) {
-            std::cerr << "d_itemsSet allocation failed: " << cudaGetErrorString(cudaStatus) << std::endl;
+            std::cerr << "failed to allocate d_itemsSet: " << cudaGetErrorString(cudaStatus) << std::endl;
             tl_d_itemsSet = nullptr;
             return cudaStatus;
         }
@@ -539,22 +551,22 @@ cudaError_t getResFrequencyCuda(FI newOne, std::vector<int>* resFrequency) {
     if (tl_stream == nullptr) {
         cudaStatus = cudaStreamCreateWithFlags(&tl_stream, cudaStreamNonBlocking);
         if (cudaStatus != cudaSuccess) {
-            std::cerr << "CUDA stream creation failed: " << cudaGetErrorString(cudaStatus) << std::endl;
+            std::cerr << "failed to create CUDA stream: " << cudaGetErrorString(cudaStatus) << std::endl;
             tl_stream = nullptr;
             return cudaStatus;
         }
     }
 
-    // 3. copy only the candidate itemset itself (tens of bytes)
+    // 3. copy only the candidate itemset itself (a few dozen bytes)
     int itemsNum = newOne.itemsSet.size();
     cudaStatus = cudaMemcpyAsync(tl_d_itemsSet, newOne.itemsSet.data(),
         itemsNum * sizeof(int), cudaMemcpyHostToDevice, tl_stream);
     if (cudaStatus != cudaSuccess) {
-        std::cerr << "d_itemsSet copy failed: " << cudaGetErrorString(cudaStatus) << std::endl;
+        std::cerr << "failed to copy d_itemsSet: " << cudaGetErrorString(cudaStatus) << std::endl;
         return cudaStatus;
     }
 
-    // 4. one block per surviving item, 256 threads per block, launched on this thread's private stream
+    // 4. one block per surviving item, 256 threads/block, launched on this thread's private stream
     getResFrequencyCudaKernel << <freqItemsNum, 256, 0, tl_stream >> > (
         tl_d_resFrequency, tl_d_itemsSet, itemsNum, d_bitmap, bitmapWords, d_freqItems, freqItemsNum
         );
@@ -564,13 +576,13 @@ cudaError_t getResFrequencyCuda(FI newOne, std::vector<int>* resFrequency) {
         return cudaStatus;
     }
 
-    // 5. copy the compact results back on the same private stream, then wait only on that stream
+    // 5. copy compact results back on the same private stream; wait only on that stream
     static thread_local std::vector<int> h_compact;
     h_compact.resize(freqItemsNum);
     cudaStatus = cudaMemcpyAsync(h_compact.data(), tl_d_resFrequency,
         freqItemsNum * sizeof(int), cudaMemcpyDeviceToHost, tl_stream);
     if (cudaStatus != cudaSuccess) {
-        std::cerr << "result copy-back failed: " << cudaGetErrorString(cudaStatus) << std::endl;
+        std::cerr << "failed to copy results back to host: " << cudaGetErrorString(cudaStatus) << std::endl;
         return cudaStatus;
     }
     cudaStatus = cudaStreamSynchronize(tl_stream);
@@ -579,7 +591,7 @@ cudaError_t getResFrequencyCuda(FI newOne, std::vector<int>* resFrequency) {
         return cudaStatus;
     }
 
-    // 6. scatter back into resFrequency (by survivor item ID) and count the items reaching the threshold
+    // 6. scatter back into resFrequency by surviving-item ID and count items meeting the threshold
     int cnt = 0;
     for (int idx = 0; idx < freqItemsNum; idx++) {
         int v = h_compact[idx];
@@ -766,6 +778,74 @@ __global__ void bmmaSplitReduceKernel(int* __restrict__ C, int kSplits, long spl
     for (int z = 0; z < kSplits; z++) s += C[(size_t)z * splitStride + i];
     C[i] = s;
 }
+// ---------------------------------------------------------------------------
+// Tiled CUDA-core counter on the SAME materialized A/B matrices as BMMA.
+// Ported from the microbenchmark's fair baseline (bitmap_tiled_kernel, W3):
+// 64x64 output tiles, shared-memory staging, 32-u64 (2048-bit) k-chunks,
+// 256 threads with a 4x4 register micro-tile each. Used only when
+// BMMA_FORCE_CUDA_COUNT=1, to decompose batching vs tensor-core gains.
+// ---------------------------------------------------------------------------
+#define BT_TILE 64
+#define BT_KCHUNK 32   // u64 words per k-chunk (2048 bits)
+
+__global__ void bitmapTiledCountKernel(const unsigned long long* __restrict__ A,
+                                       const unsigned long long* __restrict__ B,
+                                       int* __restrict__ C,
+                                       int b, int d, int W64, int kSliceLen)
+{
+    __shared__ unsigned long long Asub[BT_TILE][BT_KCHUNK + 1];
+    __shared__ unsigned long long Bsub[BT_TILE][BT_KCHUNK + 1];
+
+    const int bi = blockIdx.x * BT_TILE;
+    const int bj = blockIdx.y * BT_TILE;
+    const int tid = threadIdx.x;
+    const int tr = (tid / 16) * 4;
+    const int tc = (tid % 16) * 4;
+
+    unsigned acc[4][4] = {};
+
+    const int kBeg = blockIdx.z * kSliceLen;
+    const int kEnd = min(W64, kBeg + kSliceLen);
+    for (int k0 = kBeg; k0 < kEnd; k0 += BT_KCHUNK) {
+        for (int f = tid; f < BT_TILE * BT_KCHUNK; f += 256) {
+            const int r = f / BT_KCHUNK, w = f % BT_KCHUNK;
+            const int gr = bi + r, gw = k0 + w;
+            Asub[r][w] = (gr < b && gw < W64) ? A[(size_t)gr * W64 + gw] : 0ULL;
+            const int gc = bj + r;
+            Bsub[r][w] = (gc < d && gw < W64) ? B[(size_t)gc * W64 + gw] : 0ULL;
+        }
+        __syncthreads();
+
+        #pragma unroll
+        for (int w = 0; w < BT_KCHUNK; w++) {
+            unsigned long long av[4], bv[4];
+            #pragma unroll
+            for (int m = 0; m < 4; m++) av[m] = Asub[tr + m][w];
+            #pragma unroll
+            for (int n = 0; n < 4; n++) bv[n] = Bsub[tc + n][w];
+            #pragma unroll
+            for (int m = 0; m < 4; m++)
+                #pragma unroll
+                for (int n = 0; n < 4; n++)
+                    acc[m][n] += (unsigned)__popcll(av[m] & bv[n]);
+        }
+        __syncthreads();
+    }
+
+    #pragma unroll
+    for (int m = 0; m < 4; m++) {
+        const int gi = bi + tr + m;
+        if (gi >= b) continue;
+        #pragma unroll
+        for (int n = 0; n < 4; n++) {
+            const int gj = bj + tc + n;
+            if (gj >= d) continue;
+            if (gridDim.z > 1) atomicAdd(&C[(size_t)gi * d + gj], (int)acc[m][n]);
+            else C[(size_t)gi * d + gj] = (int)acc[m][n];
+        }
+    }
+}
+
 // A row r = AND of node r's item bitmaps; C row r gives sup(node_r U {e}) for every survivor e.
 // Item lists are padded to kmax by repeating items[0] (AND is idempotent).
 // Returns per-node resFrequency vectors (size itemIDmax+2, last slot = freq-ext count).
@@ -781,18 +861,23 @@ static void batchCountBMMA(const std::vector<FI>& nodes,
     static thread_local int* tl_dC = nullptr;
     static thread_local int* tl_dItems = nullptr;
     static thread_local int tl_rowsCap = 0;
+    static thread_local int tl_allocRows = 0;
     static thread_local int tl_kSplitMax = 1;
     if (tl_dA == nullptr) {
         int rows = (int)std::min<size_t>(1024, std::max<size_t>(64, BMMA_ABYTES_CAP / ((size_t)W32 * 4)));
         rows = (rows + 63) / 64 * 64;   // pad-row grid reads whole 64-row tiles: round capacity UP
         if (envWaveCap() > 0) rows = envWaveCap();   // ablation: fixed wave size
         tl_rowsCap = rows;
+        const int allocRows = std::max(rows, 64);   // BMMA tiles read whole 64-row pads
+        tl_allocRows = allocRows;
         // split-k budget: enough blocks to fill ~4 waves of the detected SMs; only for long-k geometry
         const long capBlocksXY = (long)(rows / 64) * (bmmaDpad / 64);
         tl_kSplitMax = (W32 >= 32768 && !envSplitkOff())
             ? (int)std::min<long>(32, std::max<long>(1, (4L * gpuSMCount()) / std::max<long>(1, capBlocksXY))) : 1;
-        if (cudaMalloc(&tl_dA, (size_t)rows * W32 * 4) != cudaSuccess) { std::cerr << "dA alloc fail" << std::endl; exit(1); }
-        if (cudaMalloc(&tl_dC, (size_t)rows * bmmaDpad * 4 * tl_kSplitMax) != cudaSuccess) { std::cerr << "dC alloc fail" << std::endl; exit(1); }
+        if (cudaMalloc(&tl_dA, (size_t)allocRows * W32 * 4) != cudaSuccess) { std::cerr << "dA alloc fail" << std::endl; exit(1); }
+        // dC must cover whole 64-row tiles per k-slice: kernels write C for all
+        // 64 pad rows of a tile even when bcur < 64 (ablation waveCap < 64 overflow fix)
+        if (cudaMalloc(&tl_dC, (size_t)allocRows * bmmaDpad * 4 * tl_kSplitMax) != cudaSuccess) { std::cerr << "dC alloc fail" << std::endl; exit(1); }
         if (cudaMalloc(&tl_dItems, (size_t)rows * 32 * 4) != cudaSuccess) { std::cerr << "dItems alloc fail" << std::endl; exit(1); }
     }
     if (kmax > 31) { std::cerr << "itemset depth exceeds batch packer" << std::endl; exit(1); }
@@ -833,10 +918,26 @@ static void batchCountBMMA(const std::vector<FI>& nodes,
         const bool longK = (W32 >= 32768);
         const bool useSmem = longK || ((blocks >= 2L * gpuSMCount()) && (bytesB > (size_t)256 * 1024 * 1024));
         const int kSplits = longK ? tl_kSplitMax : 1;
-        const long splitStride = (long)tl_rowsCap * bmmaDpad;
+        const long splitStride = (long)tl_allocRows * bmmaDpad;
         dim3 grid((bcur + 63) / 64, bmmaDpad / 64, kSplits);
         cudaEventRecord(e0);
-        if (longK) {
+        if (envForceCudaCount()) {
+            // E2 ablation: identical wave/mask/scatter path, counting done by the
+            // fair tiled CUDA-core kernel instead of tensor-core BMMA. k-slicing
+            // mirrors the BMMA split-k heuristic so narrow-d long-N geometry is
+            // not occupancy-starved (fair-baseline completeness, W3).
+            const long tilesXY = (long)((bcur + 63) / 64) * (bmmaDpad / 64);
+            const int W64 = W32 / 2;
+            int kSlices = 1;
+            if (W32 >= 32768)
+                kSlices = (int)std::min<long>(32, std::max<long>(1, (4L * gpuSMCount()) / std::max<long>(1, tilesXY)));
+            int kSliceLen = ((W64 + kSlices - 1) / kSlices + BT_KCHUNK - 1) / BT_KCHUNK * BT_KCHUNK;
+            if (kSlices > 1) cudaMemsetAsync(tl_dC, 0, (size_t)bcur * bmmaDpad * 4);
+            dim3 cgrid((bcur + 63) / 64, bmmaDpad / 64, kSlices);
+            bitmapTiledCountKernel <<<cgrid, 256 >>> ((const unsigned long long*)tl_dA,
+                (const unsigned long long*)d_bmmaB, tl_dC, bcur, bmmaDpad, W64, kSliceLen);
+        }
+        else if (longK) {
             bmmaKernelSmemSplitK <<<grid, 256 >>> (tl_dA, d_bmmaB, tl_dC, bcur, bmmaDpad, W32, kSplits, splitStride);
             if (kSplits > 1) {
                 const long rn = (long)bcur * bmmaDpad;
@@ -867,7 +968,7 @@ static void batchCountBMMA(const std::vector<FI>& nodes,
             outPre[base + i] = pre;
         }
         g_tScatter += (double)clock() / CLOCKS_PER_SEC * 1000.0 - sc0;
-        g_bmmaBatches++; g_bmmaRows += bcur; if (useSmem) g_bmmaSmemBatches++;
+        g_bmmaBatches++; g_bmmaRows += bcur; g_bmmaPaddedRows += ((bcur + 63) / 64 * 64) - bcur; if (useSmem) g_bmmaSmemBatches++;
     }
 }
 
@@ -904,6 +1005,10 @@ static void runWaveEngine()
         if (wave.empty()) break;
         if ((int)wave.size() < BMMA_BATCH_MIN) g_bmmaFallbackWaves++;   // small wave, padded (stat only)
         std::vector<std::shared_ptr<std::vector<int>>> pres;
+        {   // E8: per-wave width log for offline prospective-dispatch replay
+            const char* wl = getenv("BMMA_WAVELOG");
+            if (wl && *wl) { FILE* f = fopen(wl, "a"); if (f) { fprintf(f, "%d\n", (int)wave.size()); fclose(f); } }
+        }
         batchCountBMMA(wave, pres);
         for (size_t i = 0; i < wave.size(); i++) expandNode(wave[i], *pres[i]);
     }
@@ -975,13 +1080,17 @@ static void output2displayer() {
     std::cout << "total_time(s): " << preprocessing_time + computation_time << std::endl;
 
     std::cout << std::endl << "MFIsNumber: " << MFIsPool.size() << std::endl;
-    if (envWaveCap() > 0 || envSplitkOff() || getenv("BMMA_MASK_WPB"))
+    if (envWaveCap() > 0 || envSplitkOff() || getenv("BMMA_MASK_WPB") || envForceCudaCount())
         std::cout << "ABLATION waveCap=" << (envWaveCap() > 0 ? envWaveCap() : -1)
                   << " splitk=" << (envSplitkOff() ? "OFF" : "auto")
-                  << " mask_wpb=" << envMaskWpb() << std::endl;
+                  << " mask_wpb=" << envMaskWpb()
+                  << " count=" << (envForceCudaCount() ? "tiled-CUDA" : "BMMA") << std::endl;
     std::cout << "BMMA batches: " << g_bmmaBatches << " (smem: " << g_bmmaSmemBatches
               << "), rows counted by BMMA: " << g_bmmaRows
               << ", fallback waves: " << g_bmmaFallbackWaves << std::endl;
+    std::cout << "E7 stats: waves=" << g_bmmaBatches << " rows_counted=" << g_bmmaRows
+              << " padded_rows=" << g_bmmaPaddedRows
+              << " per_node_counted=" << g_nodesPerNode << std::endl;
     std::cout << "BMMA phase ms: mask=" << g_tMask << " bmma=" << g_tBmma
               << " memcpy=" << g_tCopy << " scatter=" << g_tScatter << std::endl;
     std::cout << "======================================================================" << std::endl;
@@ -1072,28 +1181,28 @@ static void output2file(CString resultFile, int dimensionReduced) {
     outfile.close();
 }
 
-static void reduceTransSet() {// reduce the transaction set
+static void reduceTransSet() {//reduce the transaction set
     for (auto& row : h_transSet) {
         row.erase(std::remove_if(row.begin(), row.end(),
             [&](int x) { return (x >= 0 && x < freqPerItem.size()) && (freqPerItem[x] < frequencyThreshold); }),
             row.end());
     }
-    // two-pass compaction: remove all empty rows at once, avoiding the O(N^2) moves of per-row erase (kosarak: 55 s down to ~1 s)
+    // two-pass compaction: remove all empty rows at once, avoiding O(N^2) moves from per-row erase (55 s -> ~1 s on kosarak)
     h_transSet.erase(std::remove_if(h_transSet.begin(), h_transSet.end(),
         [](const std::vector<int>& r) { return r.empty(); }),
         h_transSet.end());
-    //for (const auto& r : h_transSet) { for (int val : r) std::cout << val << ' '; std::cout << std::endl; }// print the result
+    //for (const auto& r : h_transSet) { for (int val : r) std::cout << val << ' '; std::cout << std::endl; }// debug dump
 }
 
 void create_d_transSet(int max_transLengthReduced, int transNumReduced)
 {
     // 1. validate arguments
     if (max_transLengthReduced <= 0 || transNumReduced <= 0) {
-        std::cout << "parameter error: max_transLengthReduced and transNumReduced must be positive" << std::endl;
+        std::cout << "invalid argument: max_transLengthReduced or transNumReduced must be positive" << std::endl;
         return;
     }
     cudaError_t cudaStatus = cudaSuccess;
-    // 2. release old memory (avoid leaks)
+    // 2. free old device memory (avoid leaks)
     if (d_transSet != nullptr) {
         cudaFree(d_transSet);
         d_transSet = nullptr;
@@ -1102,11 +1211,11 @@ void create_d_transSet(int max_transLengthReduced, int transNumReduced)
     size_t totalSize = transNumReduced * (max_transLengthReduced + 1) * sizeof(int);
     cudaStatus = cudaMalloc(&d_transSet, totalSize);
     if (cudaStatus != cudaSuccess) {
-        std::cout << "device d_transSet contiguous allocation failed: " << cudaGetErrorString(cudaStatus) << std::endl;
+        std::cout << "failed to allocate contiguous d_transSet: " << cudaGetErrorString(cudaStatus) << std::endl;
         return;
     }
-    // 4. assemble one contiguous host buffer, then transfer it with a single cudaMemcpy
-    //    (the old row-by-row copy made ~300k API calls on accidents and took seconds)
+    // 4. assemble one contiguous host buffer, then a single cudaMemcpy
+    //    (the previous per-row copy issued ~300k API calls on accidents and took seconds)
     size_t rowPitch = (size_t)max_transLengthReduced + 1;
     int* h_block = new (std::nothrow) int[(size_t)transNumReduced * rowPitch];
     if (h_block == nullptr) {
@@ -1125,7 +1234,7 @@ void create_d_transSet(int max_transLengthReduced, int transNumReduced)
     cudaStatus = cudaMemcpy(d_transSet, h_block, totalSize, cudaMemcpyHostToDevice);
     delete[] h_block;
     if (cudaStatus != cudaSuccess) {
-        std::cout << "device transaction-set bulk copy failed: " << cudaGetErrorString(cudaStatus) << std::endl;
+        std::cout << "failed to copy transaction set to device: " << cudaGetErrorString(cudaStatus) << std::endl;
         cudaFree(d_transSet);
         d_transSet = nullptr;
         return;
@@ -1185,7 +1294,7 @@ int main(int argc, char** argv)
     //=================================================================================================================
     getItemsFrequenc();
     //=================================================================================================================
-    int CPU_parallel_num = (RUN_MODE == 0) ? 1 : CPUlogicalCores;// single thread in serial mode
+    int CPU_parallel_num = (RUN_MODE == 0) ? 1 : CPUlogicalCores;// serial mode runs single-threaded
     frequencyThreshold = transNum * supportThreshold;
 
     clock_t tic, toc;
@@ -1201,14 +1310,14 @@ int main(int argc, char** argv)
     transLengthReducedMin = INT_MAX;
     transLengthReducedMax = 0;
     transLengthReducedMean = 0;
-    for (const auto& row : h_transSet) {// find the min and max lengths
+    for (const auto& row : h_transSet) {//scan min/max transaction lengths
         if (row.size() < transLengthReducedMin) transLengthReducedMin = row.size();
         if (row.size() > transLengthReducedMax) transLengthReducedMax = row.size();
         transLengthReducedMean += row.size();
     }
     transLengthReducedMean /= transNumReduced;
     //=================================================================================================================
-    // build the bitmap (binary vector mapping), one bit vector per item; timed into preprocessing_time
+    // build bitmaps (one bit vector per item); timed into preprocessing_time
     tic = clock();
     buildBitmap();
     toc = clock();
@@ -1216,10 +1325,10 @@ int main(int argc, char** argv)
     //=================================================================================================================
     displayTransSetInformation();
     //=================================================================================================================
-    uploadBitmapToGPU();// bitmap version: the GPU needs only the bitmap and the survivor list, not per-row transaction uploads
+    uploadBitmapToGPU();// bitmap version: the GPU only needs the bitmap + surviving-item list, not per-row transactions
     GPUtaskPercentage = getGPUtaskPercentage(CPU_parallel_num);
     //=================================================================================================================
-    auto comp_t0 = std::chrono::high_resolution_clock::now();// sub-millisecond work needs high-resolution timing
+    auto comp_t0 = std::chrono::high_resolution_clock::now();// sub-millisecond phases need high-resolution timing
     //=================================================================================================================
     for (int i = 0; i < dimensionReduced; i++) {
         FI newOne;
@@ -1233,9 +1342,10 @@ int main(int argc, char** argv)
     }
 
     /**/
+    { const char* e = getenv("BMMA_ENGINE_OFF"); if (e && *e && atoi(e) != 0) BMMA_ENGINE = 0; }   // E7 ablation
     if (RUN_MODE == 1 && BMMA_ENGINE) runWaveEngine();   // batched BMMA wave engine
     else
-    Concurrency::parallel_for  // main body
+    Concurrency::parallel_for//main loop
     (1, CPU_parallel_num + 1, [](int parallelID)
         {
             FI popOne;
@@ -1246,6 +1356,7 @@ int main(int argc, char** argv)
                 if (!FIsStackkPop(&popOne)) break;
                 else
                 {
+                    g_nodesPerNode++;   // E7
                     if (RUN_MODE == 0) getResFrequency(popOne, &resFrequency);
                     else if (RUN_MODE == 1) getResFrequencyCuda(popOne, &resFrequency);
                     else { if ((rand() % 10000 + 1) <= GPUtaskPercentage * 100) getResFrequencyCuda(popOne, &resFrequency); else getResFrequency(popOne, &resFrequency); }
@@ -1283,12 +1394,12 @@ int main(int argc, char** argv)
 
     std::sort(MFIsPool.begin(), MFIsPool.end(),
         [](const auto& a, const auto& b) {
-            return a.frequency > b.frequency; // descending: higher frequency first
+            return a.frequency > b.frequency; // descending by frequency
         });
 
     output2displayer();
 
-    CString resultFile;// result file name 
+    CString resultFile;//output file name 
     resultFile.Format(_T("%s-%f=Results.txt"), transSetFile, supportThreshold);
     output2file(resultFile, dimensionReduced);
 
