@@ -32,17 +32,17 @@ code/
                 built with nvcc -O3 -arch=native -std=c++17 (-Xcompiler /EHsc,/openmp
                 on MSVC) directly into the executables under run/
 scripts/
-  run_all_configs.py       14 dataset-threshold configurations, both engines (Tables V/VI, Figs. 3/5)
+  run_all_configs.py       14 dataset-threshold configurations, both engines (Tables III/IV, Figs. 3/5)
   download_chainstore.py   fetch chain-store from the public SPMF dataset library
   download_webdocs.py      fetch webdocs from the release-asset mirror (FIMI original offline)
-  run_ablation.py          wave-size sweep + split-k on/off (Table VIII)
-  run_threshold_sweep.py   accidents/kosarak/connect across thresholds (Fig. 7)
+  run_ablation.py          wave-size sweep + split-k on/off (Table S.1)
+  run_threshold_sweep.py   accidents/kosarak/connect across thresholds (Fig. S.1)
   verify_all.py            set-identity check of all produced results vs. gold
 data/
   small/          the seven small-to-mid FIMI benchmarks
   gold_results/   reference MFI sets for every configuration (the correctness anchor)
   quest/          IBM Quest synthetic generator (source) + generation pipeline
-                  for the controlled-scaling benchmarks (Fig. 8, Section V-L)
+                  for the controlled-scaling benchmarks (Fig. 7, Section V-L)
   make_replica.py, strip_tcga.py, DOWNLOAD.md   large-dataset generation/provenance
 portable/       self-contained cross-platform validation bundle (Section V-K):
                 auto-detects the GPU, builds from source or JITs the shipped PTX,
@@ -84,14 +84,14 @@ Timings vary with hardware; the reference medians (RTX 3060 Ti) are below.
 | BMMA sustains 56.2 Tbit-op/s; best-variant speedup over the bitmap loop | `code/microbench/bmma_bench.exe` | Table II, Fig. 2 |
 | 1.78x geomean over the *tuned tiled* bitmap baseline (the fair comparison) | `code/microbench/bmma_bench.exe` (raw sweep archived in `code/microbench/sweep_results_tiled_20261205.txt`) | Table II, Fig. 2, Fig. 6 |
 | Prototype end-to-end 31.0x, identical output | `code/batch_proto/batch_proto.exe` | Section V-C |
-| End-to-end wins on 13 of 14 configurations, up to 12.4x vs the bitmap baseline | `scripts/run_all_configs.py` | Tables V/VI, Figs. 3/5 |
-| Bit-exact output on all configurations | every script + `verify_all.py` | Table IV |
+| End-to-end wins on 13 of 14 configurations, up to 12.4x vs the bitmap baseline | `scripts/run_all_configs.py` | Tables III/IV, Figs. 3/5 |
+| Bit-exact output on all configurations | every script + `verify_all.py` | Table S.3 |
 | Phase breakdown: BMMA dominates post-compaction | engine logs (`BMMA phase ms:` line) | Fig. 4, Section V-F |
 | Amdahl ceiling 25.2x on pumsb_x256 | cost model from phase logs | Section V-F |
-| Split-k off = 24.9x slower on pumsb_x256 | `scripts/run_ablation.py` | Table VIII |
-| Threshold-sensitivity crossover | `scripts/run_threshold_sweep.py` | Fig. 7 |
-| Cross-platform: 86.0 Tbit-op/s, 3.4x over tiled baseline, bit-exact on RTX 5090D (Blackwell) | `portable/RUN_ME.bat` (logs archived in `results/blackwell/`) | Table IX, Section V-K |
-| Controlled scaling on IBM Quest synthetics | generator in `data/quest/` (see `data/quest/E4_PIPELINE.md`) | Fig. 8, Section V-L |
+| Split-k off = 24.9x slower on pumsb_x256 | `scripts/run_ablation.py` | Table S.1 |
+| Threshold-sensitivity crossover | `scripts/run_threshold_sweep.py` | Fig. S.1 |
+| Cross-platform: 86.0 Tbit-op/s, 3.4x over tiled baseline, bit-exact on RTX 5090D (Blackwell) | `portable/RUN_ME.bat` (logs archived in `results/blackwell/`) | Table VI, Section V-K |
+| Controlled scaling on IBM Quest synthetics | generator in `data/quest/` (see `data/quest/E4_PIPELINE.md`) | Fig. 7, Section V-L |
 
 ## Notes
 
@@ -106,6 +106,6 @@ Timings vary with hardware; the reference medians (RTX 3060 Ti) are below.
   `BMMA_FORCE_CUDA_COUNT`, and `BMMA_WAVELOG` (diagnostics).
 - Baselines: GMiner (https://github.com/opensourcesavvy/GMiner; see paper
   ref [8]) and FPmax*
-  (paper ref [39]) are third-party codes and not redistributed here; Table VI's
+  (paper ref [39]) are third-party codes and not redistributed here; Table IV's
   baseline columns were measured on the same host with the protocols described
   in Section V-A.
